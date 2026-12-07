@@ -228,11 +228,13 @@ pub fn build(db: &Database) -> Result<(Vec<u8>, ExportReport)> {
     }
 
     // Categories come after the mangas here; field order is not significant.
-    for (order, name) in category_names.iter().enumerate() {
+    // Komikku references categories from BackupManga.categories by `order`, so
+    // keep `order` and `id` aligned with the allocated category id.
+    for name in &category_names {
         let id = category_ids[name.as_str()];
         let mut category = Writer::new();
         category.string(1, name);
-        category.int(2, order as i64);
+        category.int(2, id);
         category.int(3, id);
         backup.message(2, &category);
     }

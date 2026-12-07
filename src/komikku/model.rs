@@ -29,6 +29,7 @@ pub struct BackupSource {
 #[derive(Debug, Default, Clone)]
 pub struct BackupCategory {
     pub id: i64,
+    pub order: i64,
     pub name: String,
     pub hidden: bool,
 }
@@ -138,6 +139,7 @@ impl BackupCategory {
             let (field, wire) = reader.take_tag()?;
             match (field, wire) {
                 (1, 2) => out.name = reader.take_string()?,
+                (2, 0) => out.order = reader.take_varint()? as i64,
                 (3, 0) => out.id = reader.take_varint()? as i64,
                 (900, 0) => out.hidden = reader.take_bool()?,
                 _ => reader.skip(wire, field)?,

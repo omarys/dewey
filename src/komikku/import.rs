@@ -93,11 +93,13 @@ pub struct PlannedSeries {
     pub category: &'static str,
     pub hidden: bool,
     pub reading_mode: &'static str,
+    pub fetch_url: Option<String>,
     pub status: Option<&'static str>,
     pub metadata_json: String,
     pub write_status: bool,
     pub write_metadata: bool,
     pub write_reading_mode: bool,
+    pub write_fetch_url: bool,
     pub chapters: Vec<PlannedChapter>,
     pub states: Vec<PlannedChapterState>,
 }
@@ -206,22 +208,30 @@ pub fn normalize_title(title: &str) -> String {
 
 /// Maps Komikku category names to a Dewey type plus visibility.
 ///
-/// A type tag outranks the rating buckets; `H` alone becomes a hidden manga and
-/// everything untagged a hidden manhwa.
+/// `Manga` and `Comics` map to `Manga` and `Comicbook` (both horizontal/paged).
+/// `Manhwa` and the rating buckets (`Best`, `Good`, `Okay`, `Unrated`, `Partial`)
+/// map to visible `Manhwa` (vertical/webtoon). `H` alone becomes hidden `Manga`;
+/// completely untagged entries become hidden `Manhwa`.
 pub fn classify(category_names: &[String]) -> (DeweyType, bool) {
     let has = |want: &str| category_names.iter().any(|n| n.eq_ignore_ascii_case(want));
 
     if has("Manga") {
         return (DeweyType::Manga, true);
     }
-    if has("Manhwa") {
-        return (DeweyType::Manhwa, true);
-    }
     if has("Comics") {
         return (DeweyType::Comicbook, true);
     }
     if has("H") {
         return (DeweyType::Manga, false);
+    }
+    if has("Manhwa")
+        || has("Best")
+        || has("Good")
+        || has("Okay")
+        || has("Unrated")
+        || has("Partial")
+    {
+        return (DeweyType::Manhwa, true);
     }
     (DeweyType::Manhwa, false)
 }
@@ -294,6 +304,52 @@ fn chapter_number(chapter: &BackupChapter) -> Option<f64> {
     }
 }
 
+/// Built-in base URLs for Komikku sources that correspond to Labrador providers.
+/// User entries in `[komikku.sources]` always take precedence.
+fn builtin_source_base_url(source_name: &str) -> Option<&'static str> {
+    match source_name.trim().to_ascii_lowercase().as_str() {
+        "weeb central" | "weebcentral" => Some("https://weebcentral.com"),
+        "manga district" | "mangadistrict" => Some("https://mangadistrict.com"),
+        "mangakatana" | "manga katana" => Some("https://mangakatana.com"),
+        "mangapill" | "manga pill" => Some("https://mangapill.com"),
+        "mangadex" | "manga dex" => Some("https://mangadex.org"),
+        "webtoon" | "webtoons" => Some("https://www.webtoons.com"),
+        "xoxocomic" | "xoxocomics" => Some("https://xoxocomic.com"),
+        _ => None,
+    }
+}
+
+fn source_base_url<'a>(source_name: Option<&str>, config: &'a Config) -> Option<&'a str> {
+    let name = source_name?;
+    if let Some(base) = config.komikku.sources.get(name) {
+        return Some(base.as_str());
+    }
+    if let Some((_, base)) = config
+        .komikku
+        .sources
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+    {
+        return Some(base.as_str());
+    }
+    builtin_source_base_url(name)
+}
+
+fn resolve_series_fetch_url(
+    raw: &str,
+    source_name: Option<&str>,
+    config: &Config,
+) -> Option<String> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        return Some(raw.to_string());
+    }
+    source_base_url(source_name, config).map(|base| join_url(base, raw))
+}
+
 fn resolve_fetch_url(
     raw: &str,
     source_name: Option<&str>,
@@ -305,7 +361,7 @@ fn resolve_fetch_url(
         return Some(raw.to_string());
     }
 
-    if let Some(base) = source_name.and_then(|name| config.komikku.sources.get(name)) {
+    if let Some(base) = source_base_url(source_name, config) {
         report.urls_resolved += 1;
         return Some(join_url(base, raw));
     }
@@ -325,10 +381,18 @@ fn resolve_fetch_url(
 
 /// Builds the plan without touching the database.
 pub fn plan(backup: &Backup, existing: &[SeriesWithStats], config: &Config) -> ImportPlan {
+    // Komikku/Tachiyomi BackupManga.categories (field 17) stores BackupCategory.order
+    // (field 2), not the SQLite row id (field 3). Fall back to `id` only when every
+    // category has order == 0 and no manga references 0 (e.g. minimal fixtures).
+    let use_order = backup.categories.iter().any(|c| c.order != 0)
+        || backup
+            .mangas
+            .iter()
+            .any(|m| m.category_ids.contains(&0));
     let category_names: HashMap<i64, String> = backup
         .categories
         .iter()
-        .map(|c| (c.id, c.name.clone()))
+        .map(|c| (if use_order { c.order } else { c.id }, c.name.clone()))
         .collect();
     let source_names: HashMap<i64, &str> = backup
         .sources
@@ -342,14 +406,19 @@ pub fn plan(backup: &Backup, existing: &[SeriesWithStats], config: &Config) -> I
         ..Default::default()
     };
 
-    let mut existing_by_title: HashMap<(String, MediaKind), i64> = HashMap::new();
+    let mut existing_by_title: HashMap<(String, MediaKind), (i64, bool)> = HashMap::new();
     for row in existing {
+        let has_fetch_url = row
+            .series
+            .fetch_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
         existing_by_title
             .entry((
                 normalize_title(&row.series.title),
                 media_kind(row.series.category.as_deref()),
             ))
-            .or_insert(row.series.id);
+            .or_insert((row.series.id, has_fetch_url));
     }
 
     // Group every backup entry (favorited or not) by normalized title.
@@ -490,11 +559,14 @@ pub fn plan(backup: &Backup, existing: &[SeriesWithStats], config: &Config) -> I
 
         let primary_categories = category_names_of(primary);
         let (dewey_type, visible) = classify(&primary_categories);
-        let existing_id = existing_by_title
+        let existing_match = existing_by_title
             .get(&(title_key.clone(), media_kind(Some(dewey_type.category()))))
             .copied();
+        let existing_id = existing_match.map(|(id, _)| id);
+        let existing_has_fetch_url = existing_match.is_some_and(|(_, has)| has);
         let status = status_label(primary.status);
         let source_name = source_names.get(&primary.source).copied();
+        let series_fetch_url = resolve_series_fetch_url(&primary.url, source_name, config);
 
         let mut chapters = Vec::new();
         let mut chapter_states = Vec::new();
@@ -573,11 +645,14 @@ pub fn plan(backup: &Backup, existing: &[SeriesWithStats], config: &Config) -> I
             category: dewey_type.category(),
             hidden: !visible,
             reading_mode: dewey_type.reading_mode(),
+            fetch_url: series_fetch_url.clone(),
             status,
             metadata_json: metadata.to_string(),
             write_status: status.is_some() && existing_id.is_none(),
             write_metadata: existing_id.is_none(),
             write_reading_mode: existing_id.is_none(),
+            write_fetch_url: series_fetch_url.is_some()
+                && (existing_id.is_none() || !existing_has_fetch_url),
             chapters,
             states: chapter_states,
         });
@@ -594,7 +669,13 @@ pub fn plan(backup: &Backup, existing: &[SeriesWithStats], config: &Config) -> I
 pub fn apply(db: &Database, plan: &ImportPlan, replace: bool) -> Result<ImportReport> {
     for series in &plan.series {
         let series_id = match series.existing_id {
-            Some(id) => id,
+            Some(id) => {
+                if replace {
+                    db.update_series_category(id, Some(series.category))?;
+                    db.update_series_hidden(id, series.hidden)?;
+                }
+                id
+            }
             None => db.insert_or_get_series_full(
                 &series.title,
                 None,
@@ -603,16 +684,21 @@ pub fn apply(db: &Database, plan: &ImportPlan, replace: bool) -> Result<ImportRe
             )?,
         };
 
-        if series.write_status {
+        if series.write_status || replace {
             if let Some(status) = series.status {
                 db.update_series_status(series_id, status)?;
             }
         }
-        if series.write_metadata {
+        if series.write_metadata || replace {
             db.update_series_metadata(series_id, &series.metadata_json)?;
         }
-        if series.write_reading_mode {
+        if series.write_reading_mode || replace {
             db.update_series_reading_mode(series_id, series.reading_mode)?;
+        }
+        if series.write_fetch_url || replace {
+            if let Some(url) = &series.fetch_url {
+                db.update_series_fetch_url(series_id, url)?;
+            }
         }
 
         let remote: Vec<RemoteChapterInfo> = series
@@ -735,6 +821,7 @@ mod tests {
                 .iter()
                 .map(|(id, name)| crate::komikku::model::BackupCategory {
                     id: *id,
+                    order: *id,
                     name: (*name).to_string(),
                     hidden: false,
                 })
@@ -818,11 +905,19 @@ mod tests {
         assert_eq!(classify(&names(&["Manhwa"])), (DeweyType::Manhwa, true));
         assert_eq!(classify(&names(&["Comics"])), (DeweyType::Comicbook, true));
         assert_eq!(classify(&names(&["H"])), (DeweyType::Manga, false));
-        assert_eq!(classify(&names(&["Best"])), (DeweyType::Manhwa, false));
+        assert_eq!(classify(&names(&["Best"])), (DeweyType::Manhwa, true));
+        assert_eq!(classify(&names(&["Good"])), (DeweyType::Manhwa, true));
+        assert_eq!(classify(&names(&["Okay"])), (DeweyType::Manhwa, true));
+        assert_eq!(classify(&names(&["Unrated"])), (DeweyType::Manhwa, true));
+        assert_eq!(classify(&names(&["Partial"])), (DeweyType::Manhwa, true));
         assert_eq!(classify(&names(&[])), (DeweyType::Manhwa, false));
         assert_eq!(
             classify(&names(&["Manhwa", "Partial"])),
             (DeweyType::Manhwa, true)
+        );
+        assert_eq!(
+            classify(&names(&["Comics", "Best"])),
+            (DeweyType::Comicbook, true)
         );
     }
 
@@ -938,12 +1033,18 @@ mod tests {
     fn hidden_rules_follow_the_category_tag() {
         let mut h_only = manga("Adult Thing", 1, true, vec![4, 8]);
         h_only.chapters = vec![chapter(1.0, false, false, 0, "https://a/1")];
-        let mut untagged = manga("Unknown Thing", 1, true, vec![5]);
+        let mut rated_manhwa = manga("Rated Manhwa", 1, true, vec![5]);
+        rated_manhwa.chapters = vec![chapter(1.0, false, false, 0, "https://a/1")];
+        let mut untagged = manga("Unknown Thing", 1, true, vec![]);
         untagged.chapters = vec![chapter(1.0, false, false, 0, "https://a/1")];
         let mut typed = manga("Comic Thing", 1, true, vec![2, 9]);
         typed.chapters = vec![chapter(1.0, false, false, 0, "https://a/1")];
 
-        let plan = plan(&backup(vec![h_only, untagged, typed]), &[], &config());
+        let plan = plan(
+            &backup(vec![h_only, rated_manhwa, untagged, typed]),
+            &[],
+            &config(),
+        );
 
         let find = |title: &str| {
             plan.series
@@ -953,6 +1054,8 @@ mod tests {
         };
         assert_eq!(find("Adult Thing").category, "Manga");
         assert!(find("Adult Thing").hidden);
+        assert_eq!(find("Rated Manhwa").category, "Manhwa");
+        assert!(!find("Rated Manhwa").hidden);
         assert_eq!(find("Unknown Thing").category, "Manhwa");
         assert!(find("Unknown Thing").hidden);
         assert_eq!(find("Comic Thing").category, "Comicbook");
@@ -1048,5 +1151,114 @@ mod tests {
         let plan = plan(&backup(vec![m]), &[], &config());
         assert!(plan.series.is_empty());
         assert_eq!(plan.report.twins_skipped, 1);
+    }
+
+    #[test]
+    fn category_lookup_uses_order_not_id() {
+        // Real Komikku backups encode BackupCategory.order (field 2) inside
+        // BackupManga.categories (field 17), even when SQLite row ids differ.
+        let b = Backup {
+            categories: vec![
+                crate::komikku::model::BackupCategory {
+                    id: 3,
+                    order: 1,
+                    name: "Manhwa".into(),
+                    hidden: false,
+                },
+                crate::komikku::model::BackupCategory {
+                    id: 1,
+                    order: 2,
+                    name: "Manga".into(),
+                    hidden: false,
+                },
+                crate::komikku::model::BackupCategory {
+                    id: 2,
+                    order: 3,
+                    name: "Comics".into(),
+                    hidden: false,
+                },
+            ],
+            sources: vec![BackupSource {
+                id: 1,
+                name: "Weeb Central".into(),
+            }],
+            mangas: vec![
+                manga("Berserk", 1, true, vec![2]),
+                manga("Batman", 1, true, vec![3]),
+                manga("Bastard", 1, true, vec![1]),
+            ],
+        };
+
+        let plan = plan(&b, &[], &config());
+        let find = |t: &str| plan.series.iter().find(|s| s.title == t).unwrap();
+        assert_eq!(find("Berserk").category, "Manga");
+        assert_eq!(find("Berserk").reading_mode, "manga");
+        assert_eq!(find("Batman").category, "Comicbook");
+        assert_eq!(find("Batman").reading_mode, "manga");
+        assert_eq!(find("Bastard").category, "Manhwa");
+        assert_eq!(find("Bastard").reading_mode, "webtoon");
+    }
+
+    #[test]
+    fn series_fetch_url_resolves_from_builtin_sources_and_persists_on_apply() {
+        let mut m = manga("Berserk", 1, true, vec![1]);
+        m.url = "/series/01J76XY7EF75DJNQCV04HTPDZK/Berserk".into();
+        m.chapters = vec![chapter(1.0, false, false, 0, "/chapters/01J76X")];
+
+        let mut b = backup(vec![m]);
+        b.sources = vec![BackupSource {
+            id: 1,
+            name: "Weeb Central".into(),
+        }];
+
+        let db = Database::in_memory().unwrap();
+        let p = plan(&b, &[], &config());
+        assert_eq!(
+            p.series[0].fetch_url.as_deref(),
+            Some("https://weebcentral.com/series/01J76XY7EF75DJNQCV04HTPDZK/Berserk")
+        );
+        assert_eq!(
+            p.series[0].chapters[0].fetch_url.as_deref(),
+            Some("https://weebcentral.com/chapters/01J76X")
+        );
+
+        apply(&db, &p, false).unwrap();
+        let rows = db.get_all_series().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].series.fetch_url.as_deref(),
+            Some("https://weebcentral.com/series/01J76XY7EF75DJNQCV04HTPDZK/Berserk")
+        );
+    }
+
+    #[test]
+    fn replace_updates_existing_category_visibility_reading_mode_and_fetch_url() {
+        let db = Database::in_memory().unwrap();
+        let id = db
+            .insert_or_get_series_full("Berserk", None, true, Some("Comicbook"))
+            .unwrap();
+        db.update_series_reading_mode(id, "webtoon").unwrap();
+
+        let mut m = manga("Berserk", 1, true, vec![1]);
+        m.url = "/series/01J76XY7EF75DJNQCV04HTPDZK/Berserk".into();
+        let mut b = backup(vec![m]);
+        b.sources = vec![BackupSource {
+            id: 1,
+            name: "Weeb Central".into(),
+        }];
+
+        let existing = db.get_all_series().unwrap();
+        let p = plan(&b, &existing, &config());
+        apply(&db, &p, true).unwrap();
+
+        let updated = db.get_all_series().unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].series.category.as_deref(), Some("Manga"));
+        assert!(!updated[0].series.is_hidden);
+        assert_eq!(updated[0].series.reading_mode.as_deref(), Some("manga"));
+        assert_eq!(
+            updated[0].series.fetch_url.as_deref(),
+            Some("https://weebcentral.com/series/01J76XY7EF75DJNQCV04HTPDZK/Berserk")
+        );
     }
 }
