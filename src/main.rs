@@ -4,6 +4,7 @@ mod db;
 mod debug_history;
 mod event;
 mod komikku;
+mod lnreader;
 mod runner;
 mod scanner;
 mod terminal;
@@ -80,19 +81,23 @@ struct Cli {
     debug_history: bool,
 
     /// Import series, chapters, reading progress and bookmarks from a Komikku/Tachiyomi backup (.tachibk)
-    #[arg(long, value_name = "BACKUP", conflicts_with = "export_komikku")]
+    #[arg(long, value_name = "BACKUP", conflicts_with_all = ["export_komikku", "import_lnreader"])]
     import_komikku: Option<PathBuf>,
+
+    /// Import light novel series, chapters, reading progress and bookmarks from an LNReader backup (.zip)
+    #[arg(long, value_name = "BACKUP", conflicts_with_all = ["import_komikku", "export_komikku"])]
+    import_lnreader: Option<PathBuf>,
 
     /// Export the library as a Komikku/Tachiyomi backup (.tachibk)
     #[arg(long, value_name = "PATH")]
     export_komikku: Option<PathBuf>,
 
-    /// With --import-komikku or --export-komikku: report what would happen without writing anything
+    /// With --import-komikku, --import-lnreader, or --export-komikku: report what would happen without writing anything
     #[arg(long)]
     dry_run: bool,
 
-    /// With --import-komikku: imported reading progress overwrites local progress
-    #[arg(long, requires = "import_komikku")]
+    /// With --import-komikku or --import-lnreader: imported reading progress overwrites local progress
+    #[arg(long)]
     replace: bool,
 }
 
@@ -124,8 +129,16 @@ fn init_logging(log_path: &Path) -> Result<tracing_appender::non_blocking::Worke
 async fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    if cli.dry_run && cli.import_komikku.is_none() && cli.export_komikku.is_none() {
-        anyhow::bail!("--dry-run requires --import-komikku or --export-komikku");
+    if cli.dry_run
+        && cli.import_komikku.is_none()
+        && cli.import_lnreader.is_none()
+        && cli.export_komikku.is_none()
+    {
+        anyhow::bail!("--dry-run requires --import-komikku, --import-lnreader, or --export-komikku");
+    }
+
+    if cli.replace && cli.import_komikku.is_none() && cli.import_lnreader.is_none() {
+        anyhow::bail!("--replace requires --import-komikku or --import-lnreader");
     }
 
     // 1. Load config file and apply CLI overrides
@@ -209,8 +222,8 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Import runs before the empty-library guard: adopting a Komikku backup is
-    // the point at which an otherwise empty library gains its series.
+    // Import runs before the empty-library guard: adopting a backup is the
+    // point at which an otherwise empty library gains its series.
     if let Some(backup_path) = cli.import_komikku.as_ref() {
         use anyhow::bail;
 
@@ -220,6 +233,22 @@ async fn main() -> Result<()> {
 
         let db = Database::open_with_profile(&config.db_path, config.storage_profile)?;
         let report = komikku::run(&db, backup_path, &config, cli.dry_run, cli.replace)?;
+        print!("{report}");
+        if cli.dry_run {
+            println!("Dry run: no series, chapters or progress were written.");
+        }
+        return Ok(());
+    }
+
+    if let Some(backup_path) = cli.import_lnreader.as_ref() {
+        use anyhow::bail;
+
+        if !backup_path.is_file() {
+            bail!("backup not found: {}", backup_path.display());
+        }
+
+        let db = Database::open_with_profile(&config.db_path, config.storage_profile)?;
+        let report = lnreader::run(&db, backup_path, cli.dry_run, cli.replace)?;
         print!("{report}");
         if cli.dry_run {
             println!("Dry run: no series, chapters or progress were written.");
@@ -264,7 +293,8 @@ async fn main() -> Result<()> {
         // Plain-text chapters (light novels) are read in $EDITOR, not Continuum.
         if crate::scanner::LibraryScanner::is_text_chapter(&abs_path) {
             let editor =
-                EditorRunner::new(config.editor.as_deref(), config.markdown_viewer.as_deref());
+                EditorRunner::new(config.editor.as_deref(), config.markdown_viewer.as_deref())
+                    .with_reading_width(config.reading_width);
             println!(
                 "📖 Opening {:?} in {}...",
                 abs_path.file_name().unwrap_or_default(),

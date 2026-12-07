@@ -1,3 +1,4 @@
+pub mod centered_pty;
 pub mod continuum;
 pub mod editor;
 pub mod labrador;

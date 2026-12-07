@@ -9,7 +9,9 @@
 //! afterwards: the viewer owns the reading position, so Dewey only learns "this
 //! chapter was opened".
 
+use super::centered_pty::{self, DEFAULT_READING_WIDTH};
 use anyhow::{anyhow, Result};
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use tracing::warn;
@@ -30,6 +32,9 @@ pub struct EditorRunner {
     command: String,
     /// Resolved once at startup: `None` means markdown also goes to the editor.
     markdown_viewer: Option<String>,
+    /// Target page width for centered `leaf` reading. `None` disables narrowing
+    /// and centering (uses full terminal width).
+    reading_width: Option<u16>,
 }
 
 impl EditorRunner {
@@ -45,7 +50,19 @@ impl EditorRunner {
                 std::env::var("VISUAL").ok(),
             ),
             markdown_viewer: Self::pick_markdown_viewer(configured_viewer, Self::command_works),
+            reading_width: Some(DEFAULT_READING_WIDTH),
         }
+    }
+
+    /// Overrides the centered reading column width for `leaf`. `None` keeps the
+    /// default (80 columns); `Some(0)` disables narrowing and centering.
+    pub fn with_reading_width(mut self, width: Option<u16>) -> Self {
+        self.reading_width = match width {
+            Some(0) => None,
+            Some(w) => Some(w),
+            None => Some(DEFAULT_READING_WIDTH),
+        };
+        self
     }
 
     /// Editor resolution order, as a pure function so it can be tested without
@@ -119,8 +136,38 @@ impl EditorRunner {
         command.split_whitespace().map(str::to_string).collect()
     }
 
+    /// True when the executable name is `leaf` (bare or path-qualified).
+    fn is_leaf_program(program: &str) -> bool {
+        Path::new(program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "leaf")
+    }
+
+    /// Resolves the page width to use for centered `leaf` rendering.
+    /// An explicit `--width <N>` in the configured command wins over
+    /// `reading_width`.
+    fn leaf_page_width(&self, args: &[String]) -> Option<u16> {
+        for (idx, arg) in args.iter().enumerate() {
+            if let Some(val) = arg.strip_prefix("--width=") {
+                if let Ok(w) = val.parse::<u16>() {
+                    return (w > 0).then_some(w);
+                }
+            } else if arg == "--width" {
+                if let Some(val) = args.get(idx + 1) {
+                    if let Ok(w) = val.parse::<u16>() {
+                        return (w > 0).then_some(w);
+                    }
+                }
+            }
+        }
+        self.reading_width
+    }
+
     /// Opens `file` in the resolved viewer (or editor) with inherited stdio and
-    /// waits for it to exit.
+    /// waits for it to exit. When launching `leaf` on an interactive TTY with a
+    /// configured page width, wraps `leaf` in a centered PTY viewport so the
+    /// text is both wrapped and centered in the terminal window.
     ///
     /// A non-zero exit (e.g. vim's `:cq`) is only warned about: the chapter was
     /// still opened, so the caller should keep recording that.
@@ -136,14 +183,31 @@ impl EditorRunner {
         }
         let program = parts.remove(0);
 
-        let status = Command::new(&program)
-            .args(&parts)
-            .arg(file)
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status()
-            .map_err(|e| anyhow!("Failed to launch `{}`: {}", program, e))?;
+        let status = if Self::is_leaf_program(&program) && centered_pty::is_interactive_tty() {
+            if let Some(page_width) = self.leaf_page_width(&parts) {
+                let mut full_args: Vec<OsString> = parts.iter().map(OsString::from).collect();
+                full_args.push(file.as_os_str().to_os_string());
+                centered_pty::run_centered(&program, &full_args, page_width)?
+            } else {
+                Command::new(&program)
+                    .args(&parts)
+                    .arg(file)
+                    .stdin(Stdio::inherit())
+                    .stdout(Stdio::inherit())
+                    .stderr(Stdio::inherit())
+                    .status()
+                    .map_err(|e| anyhow!("Failed to launch `{}`: {}", program, e))?
+            }
+        } else {
+            Command::new(&program)
+                .args(&parts)
+                .arg(file)
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status()
+                .map_err(|e| anyhow!("Failed to launch `{}`: {}", program, e))?
+        };
 
         if !status.success() {
             warn!(
@@ -166,7 +230,30 @@ mod tests {
         EditorRunner {
             command: editor.to_string(),
             markdown_viewer: viewer.map(str::to_string),
+            reading_width: Some(DEFAULT_READING_WIDTH),
         }
+    }
+
+    #[test]
+    fn leaf_detection_and_page_width_override() {
+        assert!(EditorRunner::is_leaf_program("leaf"));
+        assert!(EditorRunner::is_leaf_program("/home/user/.cargo/bin/leaf"));
+        assert!(!EditorRunner::is_leaf_program("glow"));
+        assert!(!EditorRunner::is_leaf_program("nvim"));
+
+        let runner = make_runner("nvim", Some("leaf")).with_reading_width(Some(72));
+        assert_eq!(runner.leaf_page_width(&[]), Some(72));
+        assert_eq!(
+            runner.leaf_page_width(&["--width".into(), "64".into()]),
+            Some(64)
+        );
+        assert_eq!(
+            runner.leaf_page_width(&["--width=68".into()]),
+            Some(68)
+        );
+
+        let disabled = make_runner("nvim", Some("leaf")).with_reading_width(Some(0));
+        assert_eq!(disabled.leaf_page_width(&[]), None);
     }
 
     #[test]

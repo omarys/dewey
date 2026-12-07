@@ -350,7 +350,8 @@ impl App {
             .with_storage_profile(config.storage_profile.as_str());
         let labrador_runner = LabradorRunner::new(&config.labrador_bin);
         let editor_runner =
-            EditorRunner::new(config.editor.as_deref(), config.markdown_viewer.as_deref());
+            EditorRunner::new(config.editor.as_deref(), config.markdown_viewer.as_deref())
+                .with_reading_width(config.reading_width);
 
         let mut series_state = ListState::default();
         series_state.select(Some(0));
@@ -865,13 +866,16 @@ impl App {
     /// title alone must not block an add. Sub-shelves do not split a comic in two.
     /// A shared `fetch_url` always means the same series.
     /// Shelf for a series added from Labrador. Novel-only providers
-    /// (novelarchive, novelping) always shelve as Light Novel whatever filter
-    /// is active — the default `All` filter would otherwise file the novel as
-    /// a comic and fork a duplicate entry that only holds the fetched
-    /// chapters.
+    /// (novelarchive, novelping) always shelve as Light Novel and comicbook-only
+    /// providers (xoxocomic, readcomicsonline) always shelve as Comicbook
+    /// whatever filter is active — the default `All` filter would otherwise file
+    /// them as Manga.
     fn category_for_new_series(filter: TypeFilter, url: &str) -> Option<String> {
         if url.contains("novelarchive") || url.contains("novelping") {
             return Some(crate::scanner::LIGHT_NOVEL_CATEGORY.to_string());
+        }
+        if url.contains("xoxocomic") || url.contains("readcomicsonline") {
+            return Some("Comicbook".to_string());
         }
         match filter {
             TypeFilter::Manga => Some("Manga".to_string()),
@@ -2374,6 +2378,8 @@ impl App {
                 let reading_mode = if info.url.contains("mangakatana")
                     || info.url.contains("weebcentral")
                     || info.url.contains("mangadistrict")
+                    || info.url.contains("xoxocomic")
+                    || info.url.contains("readcomicsonline")
                 {
                     "manga"
                 } else {
@@ -4081,6 +4087,22 @@ mod tests {
         assert_eq!(
             App::category_for_new_series(TypeFilter::Manga, "https://novelarchive.st/series/x"),
             Some("Light Novel".to_string())
+        );
+        // Comicbook providers always shelve as Comicbook regardless of the active filter.
+        assert_eq!(
+            App::category_for_new_series(TypeFilter::All, "https://xoxocomic.com/comic/batman"),
+            Some("Comicbook".to_string())
+        );
+        assert_eq!(
+            App::category_for_new_series(TypeFilter::Manga, "https://xoxocomic.com/comic/batman"),
+            Some("Comicbook".to_string())
+        );
+        assert_eq!(
+            App::category_for_new_series(
+                TypeFilter::All,
+                "https://readcomicsonline.lol/comic/batman"
+            ),
+            Some("Comicbook".to_string())
         );
         // Comic providers keep the filter-derived shelf.
         assert_eq!(

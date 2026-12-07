@@ -67,5 +67,9 @@ A Series excluded from the default TUI list; a Series with no Type Tag is import
 _Avoid_: Archived, deleted, filtered out
 
 **Komikku Backup**:
-A gzipped Protocol Buffers snapshot (`.tachibk`) exported by Komikku/Tachiyomi, the only external library format Dewey imports from.
+A gzipped Protocol Buffers snapshot (`.tachibk`) exported by Komikku/Tachiyomi, imported with `--import-komikku`.
 _Avoid_: Export file, dump, archive
+
+**LNReader Backup**:
+A `.zip` archive exported by LNReader (`Version.json`, `Category.json`, `Plugins.json`, `NovelAndChapters/*.json`), imported with `--import-lnreader` with every entry tagged as `Light Novel` (`MediaKind::Prose`).
+_Avoid_: Novel dump, zip backup

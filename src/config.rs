@@ -60,6 +60,11 @@ pub struct Config {
     #[serde(default)]
     pub markdown_viewer: Option<String>,
 
+    /// Maximum column width for centered light-novel reading in `leaf`
+    /// (default: 80 columns). Set to `0` to use the full terminal width.
+    #[serde(default)]
+    pub reading_width: Option<u16>,
+
     /// Automatically scan the library directory on startup
     pub auto_scan_on_startup: bool,
 
@@ -142,6 +147,7 @@ impl Default for Config {
             labrador: LabradorConfig::default(),
             editor: None,
             markdown_viewer: None,
+            reading_width: None,
             auto_scan_on_startup: true,
             seed_sample_data: false,
             storage_profile: StorageProfile::Fast,
