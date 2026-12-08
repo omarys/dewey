@@ -702,9 +702,9 @@ mod tests {
     fn borrowed_binding_exports_but_unbound_series_does_not() {
         let db = library();
 
-        // A scanned series with the same title borrows the Komikku binding.
+        // A legacy duplicate row with punctuation/spacing differences borrows the Komikku binding.
         let twin = db
-            .insert_or_get_series_full("Solo  Leveling!", None, false, Some("Manhwa"))
+            .insert_raw_series_for_test("Solo  Leveling!", Some("Manhwa"))
             .unwrap();
         db.update_series_fetch_url(twin, "https://weeb.test/series/abc")
             .unwrap();

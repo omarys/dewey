@@ -134,7 +134,9 @@ async fn main() -> Result<()> {
         && cli.import_lnreader.is_none()
         && cli.export_komikku.is_none()
     {
-        anyhow::bail!("--dry-run requires --import-komikku, --import-lnreader, or --export-komikku");
+        anyhow::bail!(
+            "--dry-run requires --import-komikku, --import-lnreader, or --export-komikku"
+        );
     }
 
     if cli.replace && cli.import_komikku.is_none() && cli.import_lnreader.is_none() {

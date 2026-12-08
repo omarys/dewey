@@ -238,10 +238,7 @@ fn emit_unshifted_sgr_mouse(seq: &[u8], margin: u16, inner_cols: u16, out: &mut 
             (parts.next(), parts.next(), parts.next(), parts.next())
         {
             if let Ok(col) = col_s.parse::<u16>() {
-                let adjusted = col
-                    .saturating_sub(margin)
-                    .max(1)
-                    .min(inner_cols.max(1));
+                let adjusted = col.saturating_sub(margin).max(1).min(inner_cols.max(1));
                 let _ = write!(out, "\x1b[<{btn};{adjusted};{row_s}{}", final_byte as char);
                 return;
             }
@@ -427,13 +424,7 @@ pub fn run_centered<S: AsRef<OsStr>>(
         // Forward PTY output -> stdout with column offset.
         if fds[0].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
             // SAFETY: `master_raw` is valid for the lifetime of `master_fd`.
-            let n = unsafe {
-                libc::read(
-                    master_raw,
-                    read_buf.as_mut_ptr().cast(),
-                    read_buf.len(),
-                )
-            };
+            let n = unsafe { libc::read(master_raw, read_buf.as_mut_ptr().cast(), read_buf.len()) };
             if n <= 0 {
                 break;
             }

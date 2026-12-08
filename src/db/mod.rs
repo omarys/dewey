@@ -36,6 +36,28 @@ pub fn media_kind(category: Option<&str>) -> MediaKind {
     }
 }
 
+/// Normalizes a series title for identity matching: lowercase, with punctuation
+/// and runs of whitespace collapsed to single spaces.
+///
+/// Ensures filesystem-sanitized folder names (e.g. `Foo_ Bar` scanned as
+/// `Foo  Bar`) still match the canonical title (`Foo: Bar`).
+pub fn normalize_title(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut pending_space = false;
+    for ch in title.chars().flat_map(char::to_lowercase) {
+        if ch.is_alphanumeric() {
+            if pending_space && !out.is_empty() {
+                out.push(' ');
+            }
+            pending_space = false;
+            out.push(ch);
+        } else {
+            pending_space = true;
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct ChapterScanEntry {
     pub chapter_number: f64,
@@ -952,8 +974,53 @@ impl Database {
                 })?
                 .filter_map(Result::ok)
                 .collect();
-            rows.into_iter()
-                .find(|(_, _, existing_cat, _)| media_kind(existing_cat.as_deref()) == wanted)
+            let exact = rows
+                .into_iter()
+                .find(|(_, _, existing_cat, _)| media_kind(existing_cat.as_deref()) == wanted);
+
+            if exact.is_some() {
+                exact
+            } else {
+                // Fall back to normalized-title matching on the same shelf so
+                // filesystem-sanitized directory names (e.g. `Foo_ Bar` scanned
+                // as `Foo  Bar`) resolve to the canonical title (`Foo: Bar`).
+                let wanted_norm = normalize_title(title);
+                if wanted_norm.is_empty() {
+                    None
+                } else {
+                    struct SeriesCandidate {
+                        id: i64,
+                        title: String,
+                        cover_path: Option<String>,
+                        category: Option<String>,
+                        chapter_count: i64,
+                    }
+
+                    let mut norm_stmt = conn.prepare(
+                        "SELECT s.id, s.title, s.cover_path, s.category,
+                                (SELECT COUNT(*) FROM chapters c WHERE c.series_id = s.id)
+                           FROM series s
+                          ORDER BY (s.category IS NULL) ASC, s.id ASC",
+                    )?;
+                    let all_rows: Vec<SeriesCandidate> = norm_stmt
+                        .query_map([], |r| {
+                            Ok(SeriesCandidate {
+                                id: r.get(0)?,
+                                title: r.get(1)?,
+                                cover_path: r.get(2)?,
+                                category: r.get(3)?,
+                                chapter_count: r.get(4)?,
+                            })
+                        })?
+                        .filter_map(Result::ok)
+                        .collect();
+                    all_rows.into_iter().find_map(|row| {
+                        (media_kind(row.category.as_deref()) == wanted
+                            && normalize_title(&row.title) == wanted_norm)
+                            .then_some((row.id, row.cover_path, row.category, row.chapter_count))
+                    })
+                }
+            }
         };
 
         if let Some((id, existing_cover, existing_cat, chapter_count)) = existing {
@@ -980,6 +1047,18 @@ impl Database {
             )?;
             Ok(conn.last_insert_rowid())
         }
+    }
+
+    /// Inserts a series row directly without deduplicating by normalized title,
+    /// used in tests that exercise legacy databases containing duplicate rows.
+    #[cfg(test)]
+    pub fn insert_raw_series_for_test(&self, title: &str, category: Option<&str>) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO series (title, sort_title, status, is_hidden, category) VALUES (?1, ?1, 'Ongoing', 0, ?2)",
+            params![title, category],
+        )?;
+        Ok(conn.last_insert_rowid())
     }
 
     pub fn seed_sample_data_if_empty(&self) -> Result<()> {
@@ -1862,6 +1941,43 @@ mod tests {
             .insert_or_get_series_full("Shadow Slave", None, false, Some("Manhwa"))
             .unwrap();
         assert_eq!(manhwa_again, manhwa);
+    }
+
+    #[test]
+    fn test_sanitized_folder_title_matches_canonical_series_on_same_shelf() {
+        let db = Database::in_memory().unwrap();
+
+        let canonical = db
+            .insert_or_get_series_full(
+                "10,000x Rebate System: Every Return Makes Me Stronger",
+                None,
+                false,
+                Some("Light Novel"),
+            )
+            .unwrap();
+
+        // When `:` is sanitized to `_` on disk and the scanner replaces `_` with ` `,
+        // the resulting double-spaced title must resolve to the existing Light Novel.
+        let scanned = db
+            .insert_or_get_series_full(
+                "10,000x Rebate System  Every Return Makes Me Stronger",
+                None,
+                false,
+                Some("Light Novel"),
+            )
+            .unwrap();
+        assert_eq!(scanned, canonical);
+
+        // A comic with the sanitized title still stays separate (different MediaKind).
+        let comic = db
+            .insert_or_get_series_full(
+                "10,000x Rebate System  Every Return Makes Me Stronger",
+                None,
+                false,
+                Some("Manhwa"),
+            )
+            .unwrap();
+        assert_ne!(comic, canonical);
     }
 
     #[test]

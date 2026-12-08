@@ -247,10 +247,7 @@ mod tests {
             runner.leaf_page_width(&["--width".into(), "64".into()]),
             Some(64)
         );
-        assert_eq!(
-            runner.leaf_page_width(&["--width=68".into()]),
-            Some(68)
-        );
+        assert_eq!(runner.leaf_page_width(&["--width=68".into()]), Some(68));
 
         let disabled = make_runner("nvim", Some("leaf")).with_reading_width(Some(0));
         assert_eq!(disabled.leaf_page_width(&[]), None);

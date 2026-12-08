@@ -187,24 +187,7 @@ impl fmt::Display for ImportReport {
     }
 }
 
-/// Normalizes a title for identity matching: lowercase, punctuation collapsed to
-/// single spaces. `"GOSU"`, `"Gosu"` and `"Gosu!"` all match.
-pub fn normalize_title(title: &str) -> String {
-    let mut out = String::with_capacity(title.len());
-    let mut pending_space = false;
-    for ch in title.chars().flat_map(char::to_lowercase) {
-        if ch.is_alphanumeric() {
-            if pending_space && !out.is_empty() {
-                out.push(' ');
-            }
-            pending_space = false;
-            out.push(ch);
-        } else {
-            pending_space = true;
-        }
-    }
-    out
-}
+pub use crate::db::normalize_title;
 
 /// Maps Komikku category names to a Dewey type plus visibility.
 ///
@@ -385,10 +368,7 @@ pub fn plan(backup: &Backup, existing: &[SeriesWithStats], config: &Config) -> I
     // (field 2), not the SQLite row id (field 3). Fall back to `id` only when every
     // category has order == 0 and no manga references 0 (e.g. minimal fixtures).
     let use_order = backup.categories.iter().any(|c| c.order != 0)
-        || backup
-            .mangas
-            .iter()
-            .any(|m| m.category_ids.contains(&0));
+        || backup.mangas.iter().any(|m| m.category_ids.contains(&0));
     let category_names: HashMap<i64, String> = backup
         .categories
         .iter()

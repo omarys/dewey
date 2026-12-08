@@ -317,11 +317,8 @@ fn resolve_chapter_url(
 /// Builds the import plan without touching the database.
 pub fn plan(backup: &LnBackup, existing: &[SeriesWithStats]) -> ImportPlan {
     let categories_by_novel = backup.categories_by_novel();
-    let plugins_by_id: HashMap<&str, &LnPlugin> = backup
-        .plugins
-        .iter()
-        .map(|p| (p.id.as_str(), p))
-        .collect();
+    let plugins_by_id: HashMap<&str, &LnPlugin> =
+        backup.plugins.iter().map(|p| (p.id.as_str(), p)).collect();
 
     let mut report = ImportReport {
         novels_in_backup: backup.novels.len(),
@@ -476,7 +473,12 @@ pub fn plan(backup: &LnBackup, existing: &[SeriesWithStats]) -> ImportPlan {
             chapters.push(PlannedChapter {
                 number: *number,
                 title: names.get(&key).cloned(),
-                fetch_url: resolve_chapter_url(raw_path, &primary.plugin_id, plugin_site, &mut report),
+                fetch_url: resolve_chapter_url(
+                    raw_path,
+                    &primary.plugin_id,
+                    plugin_site,
+                    &mut report,
+                ),
             });
 
             if state.is_empty() {
@@ -565,12 +567,9 @@ pub fn apply(db: &Database, plan: &ImportPlan, replace: bool) -> Result<ImportRe
     for series in &plan.series {
         let series_id = match series.existing_id {
             Some(id) => id,
-            None => db.insert_or_get_series_full(
-                &series.title,
-                None,
-                false,
-                Some(series.category),
-            )?,
+            None => {
+                db.insert_or_get_series_full(&series.title, None, false, Some(series.category))?
+            }
         };
 
         if series.write_status {
@@ -625,12 +624,7 @@ pub fn apply(db: &Database, plan: &ImportPlan, replace: bool) -> Result<ImportRe
 }
 
 /// Reads, plans and (unless `dry_run`) applies an LNReader backup import.
-pub fn run(
-    db: &Database,
-    path: &Path,
-    dry_run: bool,
-    replace: bool,
-) -> Result<ImportReport> {
+pub fn run(db: &Database, path: &Path, dry_run: bool, replace: bool) -> Result<ImportReport> {
     let backup = LnBackup::from_file(path)?;
     let existing = db.get_all_series()?;
     let plan = plan(&backup, &existing);
@@ -695,14 +689,16 @@ mod tests {
     fn backup(novels: Vec<LnNovel>) -> LnBackup {
         LnBackup {
             version: None,
-            categories: vec![
-                LnCategory {
-                    id: 1,
-                    name: "Default".into(),
-                    sort: 1,
-                    novel_ids: novels.iter().filter(|n| n.in_library).map(|n| n.id).collect(),
-                },
-            ],
+            categories: vec![LnCategory {
+                id: 1,
+                name: "Default".into(),
+                sort: 1,
+                novel_ids: novels
+                    .iter()
+                    .filter(|n| n.in_library)
+                    .map(|n| n.id)
+                    .collect(),
+            }],
             plugins: vec![
                 LnPlugin {
                     id: "novelping".into(),

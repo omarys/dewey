@@ -895,12 +895,43 @@ impl App {
         url: &str,
     ) -> Option<i64> {
         let wanted = crate::db::media_kind(category);
+        let wanted_norm = crate::db::normalize_title(title);
         series_list.iter().find_map(|s| {
             let same_url = s.series.fetch_url.as_deref() == Some(url);
-            let same_shelf = s.series.title.eq_ignore_ascii_case(title)
-                && crate::db::media_kind(s.series.category.as_deref()) == wanted;
+            let title_matches = if wanted_norm.is_empty() {
+                s.series.title.eq_ignore_ascii_case(title)
+            } else {
+                crate::db::normalize_title(&s.series.title) == wanted_norm
+            };
+            let same_shelf =
+                title_matches && crate::db::media_kind(s.series.category.as_deref()) == wanted;
             (same_url || same_shelf).then_some(s.series.id)
         })
+    }
+
+    /// Writes a minimal `series.json` into a newly created download directory
+    /// when one does not already exist, so the scanner sees the canonical title
+    /// (including punctuation like `:`) instead of the sanitized folder name.
+    fn ensure_series_json(series_dir: &std::path::Path, title: &str, fetch_url: Option<&str>) {
+        let meta_path = series_dir.join("series.json");
+        if meta_path.exists() {
+            return;
+        }
+        let mut obj = serde_json::Map::new();
+        obj.insert(
+            "title".to_string(),
+            serde_json::Value::String(title.to_string()),
+        );
+        if let Some(url) = fetch_url {
+            obj.insert(
+                "fetch_url".to_string(),
+                serde_json::Value::String(url.to_string()),
+            );
+        }
+        let _ = std::fs::write(
+            meta_path,
+            serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_default(),
+        );
     }
 
     pub fn find_series_directory(&self, s: &crate::db::models::SeriesWithStats) -> Option<PathBuf> {
@@ -2711,6 +2742,7 @@ impl App {
             }
         });
         let _ = std::fs::create_dir_all(&series_dir);
+        Self::ensure_series_json(&series_dir, &series_title, curr.series.fetch_url.as_deref());
 
         // 2. If in chapter list pane, prioritize the selected chapter!
         if self.active_pane == ActivePane::ChaptersList && !self.chapters_list.is_empty() {
@@ -2939,6 +2971,7 @@ impl App {
             }
         });
         let _ = std::fs::create_dir_all(&series_dir);
+        Self::ensure_series_json(&series_dir, &series_title, Some(&series_url));
 
         event_handler.suspend();
         tui.suspend()?;
