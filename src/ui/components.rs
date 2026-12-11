@@ -1158,6 +1158,13 @@ pub fn render_help_modal(f: &mut Frame, theme: &Theme) {
         ]),
         Line::from(vec![
             Span::styled(
+                "  o                     ",
+                Style::default().fg(theme.warning),
+            ),
+            Span::raw("Open series folder in file manager (xdg-open / yazi / spf / ranger)"),
+        ]),
+        Line::from(vec![
+            Span::styled(
                 "  m                     ",
                 Style::default().fg(theme.warning),
             ),

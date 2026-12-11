@@ -610,6 +610,12 @@ async fn main() -> Result<()> {
                             app.set_toast("Scanning library in background...", false);
                             app.spawn_background_scan();
                         }
+                        (KeyCode::Char('o'), KeyModifiers::NONE) => {
+                            if let Err(err) = app.open_selected_location(&mut tui, &mut event_handler)
+                            {
+                                app.set_toast(format!("Failed to open location: {}", err), true);
+                            }
+                        }
                         (KeyCode::Char('m'), KeyModifiers::NONE) => {
                             if let Err(err) = app.toggle_completed_selected() {
                                 app.set_toast(format!("Failed to toggle status: {}", err), true);

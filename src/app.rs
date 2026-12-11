@@ -10,7 +10,7 @@ use crate::config::Config;
 use crate::db::models::{ChapterWithProgress, SeriesWithStats};
 use crate::db::Database;
 use crate::event::{AppEvent, DownloadSuccessPayload, EventHandler};
-use crate::runner::{ContinuumRunner, EditorRunner, LabradorRunner};
+use crate::runner::{ContinuumRunner, EditorRunner, FileManagerRunner, LabradorRunner};
 use crate::scanner::LibraryScanner;
 use crate::terminal::Tui;
 
@@ -266,6 +266,8 @@ pub struct App {
     pub labrador_runner: LabradorRunner,
     /// Reads plain-text (light novel) chapters in `$EDITOR`.
     pub editor_runner: EditorRunner,
+    /// Opens a series folder in the system or TUI file manager.
+    pub file_manager_runner: FileManagerRunner,
 
     pub series_list: Vec<SeriesWithStats>,
     pub selected_series_idx: usize,
@@ -352,6 +354,7 @@ impl App {
         let editor_runner =
             EditorRunner::new(config.editor.as_deref(), config.markdown_viewer.as_deref())
                 .with_reading_width(config.reading_width);
+        let file_manager_runner = FileManagerRunner::new(config.file_manager.as_deref());
 
         let mut series_state = ListState::default();
         series_state.select(Some(0));
@@ -366,6 +369,7 @@ impl App {
             continuum_runner,
             labrador_runner,
             editor_runner,
+            file_manager_runner,
             series_list: Vec::new(),
             selected_series_idx: 0,
             series_state,
@@ -2913,6 +2917,67 @@ impl App {
         event_handler: &mut EventHandler,
     ) -> Result<()> {
         self.download_selected_chapter(tui, event_handler)
+    }
+
+    /// Opens the selected series folder (or focused downloaded chapter file in
+    /// TUI file managers that support file highlighting) using the configured
+    /// `file_manager` or the system default (`xdg-open` / `open`).
+    pub fn open_selected_location(
+        &mut self,
+        tui: &mut Tui,
+        event_handler: &mut EventHandler,
+    ) -> Result<()> {
+        let Some(series) = self.current_series().cloned() else {
+            self.set_toast("No series selected", true);
+            return Ok(());
+        };
+
+        let selected_file = if self.active_pane == ActivePane::ChaptersList {
+            self.current_chapter()
+                .and_then(|c| c.chapter.file_path.as_deref())
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+        } else {
+            None
+        };
+
+        let series_dir = selected_file
+            .as_deref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| self.find_series_directory(&series));
+
+        let Some(dir) = series_dir.filter(|p| p.exists()) else {
+            self.set_toast(
+                format!("No local folder found for '{}'", series.series.title),
+                true,
+            );
+            return Ok(());
+        };
+
+        let target = self
+            .file_manager_runner
+            .target_for(&dir, selected_file.as_deref());
+        let cmd_name = self.file_manager_runner.command().to_string();
+
+        if self.file_manager_runner.is_tui() {
+            event_handler.suspend();
+            tui.suspend()?;
+            let res = self.file_manager_runner.open_tui_and_wait(&target);
+            tui.resume()?;
+            event_handler.resume();
+            res?;
+            // User may have moved, renamed, or deleted files in the TUI manager.
+            self.set_toast(format!("Closed {} — rescanning library...", cmd_name), false);
+            self.spawn_background_scan();
+        } else {
+            self.file_manager_runner.open_detached(&target)?;
+            self.set_toast(
+                format!("Opened {} in {}", dir.display(), cmd_name),
+                false,
+            );
+        }
+
+        Ok(())
     }
 
     /// Launches Labrador's interactive TUI directly into the chapter listing for the current series,

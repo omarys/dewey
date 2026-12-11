@@ -65,6 +65,12 @@ pub struct Config {
     #[serde(default)]
     pub reading_width: Option<u16>,
 
+    /// File manager used to open a series folder (`o` key), e.g. `"yazi"`,
+    /// `"spf"`, `"ranger"`, `"lf"`, or `"xdg-open"`. Omit to use the system
+    /// default (`xdg-open` on Linux, `open` on macOS).
+    #[serde(default)]
+    pub file_manager: Option<String>,
+
     /// Automatically scan the library directory on startup
     pub auto_scan_on_startup: bool,
 
@@ -148,6 +154,7 @@ impl Default for Config {
             editor: None,
             markdown_viewer: None,
             reading_width: None,
+            file_manager: None,
             auto_scan_on_startup: true,
             seed_sample_data: false,
             storage_profile: StorageProfile::Fast,
