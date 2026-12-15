@@ -2967,14 +2967,14 @@ impl App {
             event_handler.resume();
             res?;
             // User may have moved, renamed, or deleted files in the TUI manager.
-            self.set_toast(format!("Closed {} — rescanning library...", cmd_name), false);
+            self.set_toast(
+                format!("Closed {} — rescanning library...", cmd_name),
+                false,
+            );
             self.spawn_background_scan();
         } else {
             self.file_manager_runner.open_detached(&target)?;
-            self.set_toast(
-                format!("Opened {} in {}", dir.display(), cmd_name),
-                false,
-            );
+            self.set_toast(format!("Opened {} in {}", dir.display(), cmd_name), false);
         }
 
         Ok(())
@@ -5071,6 +5071,51 @@ mod tests {
                     action,
                     rect
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn test_portrait_action_bar_wraps_evenly_across_rows_without_clipping() {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut app = test_app();
+
+        // Small portrait tablet (60x40): 15 series actions should wrap evenly
+        // across multiple rows with all 15 actions visible and non-overlapping.
+        let backend = TestBackend::new(60, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| crate::ui::render(f, &mut app)).unwrap();
+
+        let rows = crate::ui::components::get_action_rows(&app, 60);
+        assert!(
+            rows.len() >= 4,
+            "expected 4+ rows at width 60, got {}",
+            rows.len()
+        );
+        let min_len = rows.iter().map(Vec::len).min().unwrap();
+        let max_len = rows.iter().map(Vec::len).max().unwrap();
+        assert!(
+            max_len - min_len <= 1,
+            "rows should be balanced, got lengths: {:?}",
+            rows.iter().map(Vec::len).collect::<Vec<_>>()
+        );
+
+        // Every one of the 15 series actions must have a clickable/tappable rect.
+        assert_eq!(app.action_rects.len(), 15);
+        for (i, (r1, _)) in app.action_rects.iter().enumerate() {
+            assert!(r1.x + r1.width <= 60);
+            for (r2, _) in app.action_rects.iter().skip(i + 1) {
+                if r1.y == r2.y {
+                    assert!(
+                        r1.x + r1.width <= r2.x || r2.x + r2.width <= r1.x,
+                        "overlapping hitboxes on row {}: {:?} vs {:?}",
+                        r1.y,
+                        r1,
+                        r2
+                    );
+                }
             }
         }
     }

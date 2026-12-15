@@ -815,6 +815,21 @@ pub fn action_button_width(label: &str, key: &str) -> u16 {
     UnicodeWidthStr::width(btn_text.as_str()) as u16
 }
 
+/// Minimum horizontal gap (in terminal columns) between adjacent footer buttons
+/// so touch targets on small portrait screens stay easy to distinguish and tap.
+const MIN_ACTION_GAP: u16 = 2;
+
+fn row_min_width(row: &[(&'static str, &'static str, AppAction)]) -> u16 {
+    if row.is_empty() {
+        return 0;
+    }
+    let buttons_w: u16 = row
+        .iter()
+        .map(|(label, key, _)| action_button_width(label, key))
+        .sum();
+    buttons_w.saturating_add(MIN_ACTION_GAP.saturating_mul((row.len() - 1) as u16))
+}
+
 pub fn get_action_rows(
     app: &App,
     available_width: u16,
@@ -832,12 +847,7 @@ pub fn get_action_rows(
             ("❌ Quit", "q", AppAction::Quit),
         ];
 
-        let total_width: u16 = all_chapter_actions
-            .iter()
-            .map(|(label, key, _)| action_button_width(label, key))
-            .sum();
-
-        if total_width <= available_width {
+        if row_min_width(&all_chapter_actions) <= available_width {
             return vec![all_chapter_actions.to_vec()];
         }
 
@@ -855,14 +865,11 @@ pub fn get_action_rows(
             ("❌ Quit", "q", AppAction::Quit),
         ];
 
-        let r1_w: u16 = row1.iter().map(|(l, k, _)| action_button_width(l, k)).sum();
-        let r2_w: u16 = row2.iter().map(|(l, k, _)| action_button_width(l, k)).sum();
-
-        if r1_w <= available_width && r2_w <= available_width {
+        if row_min_width(&row1) <= available_width && row_min_width(&row2) <= available_width {
             return vec![row1.to_vec(), row2.to_vec()];
         }
 
-        wrap_actions_greedily(&all_chapter_actions, available_width)
+        wrap_actions_balanced(&all_chapter_actions, available_width)
     } else {
         let all_series_actions = [
             ("📖 Read", "↵", AppAction::Open),
@@ -882,12 +889,7 @@ pub fn get_action_rows(
             ("❌ Quit", "q", AppAction::Quit),
         ];
 
-        let total_width: u16 = all_series_actions
-            .iter()
-            .map(|(label, key, _)| action_button_width(label, key))
-            .sum();
-
-        if total_width <= available_width {
+        if row_min_width(&all_series_actions) <= available_width {
             return vec![all_series_actions.to_vec()];
         }
 
@@ -911,14 +913,11 @@ pub fn get_action_rows(
             ("❌ Quit", "q", AppAction::Quit),
         ];
 
-        let r1_w: u16 = row1.iter().map(|(l, k, _)| action_button_width(l, k)).sum();
-        let r2_w: u16 = row2.iter().map(|(l, k, _)| action_button_width(l, k)).sum();
-
-        if r1_w <= available_width && r2_w <= available_width {
+        if row_min_width(&row1) <= available_width && row_min_width(&row2) <= available_width {
             return vec![row1.to_vec(), row2.to_vec()];
         }
 
-        wrap_actions_greedily(&all_series_actions, available_width)
+        wrap_actions_balanced(&all_series_actions, available_width)
     }
 }
 
@@ -928,22 +927,94 @@ fn wrap_actions_greedily(
 ) -> Vec<Vec<(&'static str, &'static str, AppAction)>> {
     let mut rows = Vec::new();
     let mut current_row = Vec::new();
-    let mut current_width = 0;
+    let mut current_width = 0u16;
 
     for item in actions {
         let w = action_button_width(item.0, item.1);
-        if !current_row.is_empty() && current_width + w > available_width {
+        let needed = if current_row.is_empty() {
+            w
+        } else {
+            current_width
+                .saturating_add(MIN_ACTION_GAP)
+                .saturating_add(w)
+        };
+        if !current_row.is_empty() && needed > available_width {
             rows.push(current_row);
             current_row = Vec::new();
             current_width = 0;
         }
-        current_width += w;
+        current_width = if current_row.is_empty() {
+            w
+        } else {
+            current_width
+                .saturating_add(MIN_ACTION_GAP)
+                .saturating_add(w)
+        };
         current_row.push(*item);
     }
     if !current_row.is_empty() {
         rows.push(current_row);
     }
     rows
+}
+
+/// Splits `actions` into balanced rows (similar button count per row) while
+/// respecting `available_width` and `MIN_ACTION_GAP`.
+fn wrap_actions_balanced(
+    actions: &[(&'static str, &'static str, AppAction)],
+    available_width: u16,
+) -> Vec<Vec<(&'static str, &'static str, AppAction)>> {
+    let greedy = wrap_actions_greedily(actions, available_width);
+    let min_rows = greedy.len();
+    if min_rows <= 1 {
+        return greedy;
+    }
+
+    for target_rows in min_rows..=actions.len() {
+        let mut rows = Vec::with_capacity(target_rows);
+        let mut idx = 0usize;
+        let mut ok = true;
+
+        for row_idx in 0..target_rows {
+            let remaining_items = actions.len() - idx;
+            let remaining_rows = target_rows - row_idx;
+            if remaining_items == 0 {
+                break;
+            }
+            // Ceil division distributes items evenly (e.g. 15 across 4 -> 4, 4, 4, 3).
+            let target_count = remaining_items.div_ceil(remaining_rows);
+            let mut row = Vec::with_capacity(target_count);
+            let mut width = 0u16;
+
+            for _ in 0..target_count {
+                let item = actions[idx];
+                let w = action_button_width(item.0, item.1);
+                let needed = if row.is_empty() {
+                    w
+                } else {
+                    width.saturating_add(MIN_ACTION_GAP).saturating_add(w)
+                };
+                if !row.is_empty() && needed > available_width {
+                    ok = false;
+                    break;
+                }
+                width = needed;
+                row.push(item);
+                idx += 1;
+            }
+
+            if !ok {
+                break;
+            }
+            rows.push(row);
+        }
+
+        if ok && idx == actions.len() {
+            return rows;
+        }
+    }
+
+    greedy
 }
 
 pub fn action_bar_height(app: &App, available_width: u16) -> u16 {
@@ -967,23 +1038,65 @@ pub fn render_action_bar(f: &mut Frame, area: Rect, app: &mut App, theme: &Theme
             height: 1,
         };
 
+        // Keep only the buttons that fit in `row_area.width`.
+        let mut fitted: Vec<(&'static str, &'static str, AppAction, u16)> = Vec::new();
+        let mut buttons_total_w = 0u16;
+        for (label, key, action) in row {
+            let w = action_button_width(label, key);
+            if buttons_total_w.saturating_add(w) > row_area.width {
+                break;
+            }
+            buttons_total_w = buttons_total_w.saturating_add(w);
+            fitted.push((*label, *key, *action, w));
+        }
+
+        if fitted.is_empty() {
+            continue;
+        }
+
+        // Distribute remaining horizontal space evenly across the (n + 1) gaps
+        // (left margin, between buttons, right margin) for balanced touch targets.
+        let n = fitted.len();
+        let gap_count = (n + 1) as u16;
+        let slack = row_area.width.saturating_sub(buttons_total_w);
+        let base_gap = slack / gap_count;
+        let extra = slack % gap_count;
+        let gap_at = |i: usize| -> u16 { base_gap + u16::from((i as u16) < extra) };
+
         let mut spans = Vec::new();
         let mut current_x = row_area.x;
 
-        for (label, key, action) in row {
-            let btn_width = action_button_width(label, key);
-            if current_x + btn_width > row_area.x + row_area.width {
-                break;
+        for (i, (label, key, action, btn_width)) in fitted.iter().enumerate() {
+            let left_gap = gap_at(i);
+            let right_gap = gap_at(i + 1);
+
+            if left_gap > 0 {
+                spans.push(Span::raw(" ".repeat(left_gap as usize)));
+                current_x = current_x.saturating_add(left_gap);
             }
 
+            // Expand the tap hitbox halfway into each adjacent gap so touches
+            // slightly left/right of the label still activate the button cleanly.
+            let hit_left_pad = if i == 0 { left_gap } else { left_gap / 2 };
+            let hit_right_pad = if i + 1 == n {
+                right_gap
+            } else {
+                right_gap.saturating_sub(right_gap / 2)
+            };
+            let hit_x = current_x.saturating_sub(hit_left_pad);
+            let hit_end = current_x
+                .saturating_add(*btn_width)
+                .saturating_add(hit_right_pad)
+                .min(row_area.x.saturating_add(row_area.width));
+
             let rect = Rect {
-                x: current_x,
+                x: hit_x,
                 y: row_area.y,
-                width: btn_width,
+                width: hit_end.saturating_sub(hit_x),
                 height: 1,
             };
             app.action_rects.push((rect, *action));
-            current_x += btn_width;
+            current_x = current_x.saturating_add(*btn_width);
 
             let fg = if *action == AppAction::Quit {
                 theme.error

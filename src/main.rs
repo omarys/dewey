@@ -611,7 +611,8 @@ async fn main() -> Result<()> {
                             app.spawn_background_scan();
                         }
                         (KeyCode::Char('o'), KeyModifiers::NONE) => {
-                            if let Err(err) = app.open_selected_location(&mut tui, &mut event_handler)
+                            if let Err(err) =
+                                app.open_selected_location(&mut tui, &mut event_handler)
                             {
                                 app.set_toast(format!("Failed to open location: {}", err), true);
                             }

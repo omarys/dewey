@@ -23,7 +23,13 @@ pub fn render(f: &mut Frame, app: &mut App) {
         || app.filter_mode != FilterMode::All;
 
     if is_portrait {
-        let max_bar_h = if area.height < 24 { 2 } else { 3 };
+        // Portrait tablets need enough footer rows to show every command with
+        // comfortable touch spacing without starving the list/details body.
+        let max_bar_h = if area.height < 20 {
+            2
+        } else {
+            (area.height / 3).clamp(3, 6)
+        };
         let action_bar_h = action_bar_height(app, area.width).clamp(1, max_bar_h);
         let has_downloads = !app.download_jobs.is_empty();
         let main_chunks = Layout::default()
@@ -76,7 +82,7 @@ pub fn render(f: &mut Frame, app: &mut App) {
         render_action_bar(f, main_chunks[5], app, &theme);
     } else {
         app.tab_rects.clear();
-        let action_bar_h = action_bar_height(app, area.width).clamp(1, 2);
+        let action_bar_h = action_bar_height(app, area.width).clamp(1, 3);
         let has_downloads = !app.download_jobs.is_empty();
         let main_chunks = Layout::default()
             .direction(Direction::Vertical)
