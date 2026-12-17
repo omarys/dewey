@@ -870,12 +870,17 @@ impl App {
     /// title alone must not block an add. Sub-shelves do not split a comic in two.
     /// A shared `fetch_url` always means the same series.
     /// Shelf for a series added from Labrador. Novel-only providers
-    /// (novelarchive, novelping) always shelve as Light Novel and comicbook-only
-    /// providers (xoxocomic, readcomicsonline) always shelve as Comicbook
-    /// whatever filter is active — the default `All` filter would otherwise file
-    /// them as Manga.
+    /// (novelarchive, novelping, readnovelfull, mvlempyr, freewebnovel) always
+    /// shelve as Light Novel and comicbook-only providers (xoxocomic,
+    /// readcomicsonline) always shelve as Comicbook whatever filter is active —
+    /// the default `All` filter would otherwise file them as Manga.
     fn category_for_new_series(filter: TypeFilter, url: &str) -> Option<String> {
-        if url.contains("novelarchive") || url.contains("novelping") {
+        if url.contains("novelarchive")
+            || url.contains("novelping")
+            || url.contains("readnovelfull")
+            || url.contains("mvlempyr")
+            || url.contains("freewebnovel")
+        {
             return Some(crate::scanner::LIGHT_NOVEL_CATEGORY.to_string());
         }
         if url.contains("xoxocomic") || url.contains("readcomicsonline") {
@@ -4184,6 +4189,27 @@ mod tests {
         );
         assert_eq!(
             App::category_for_new_series(TypeFilter::Manga, "https://novelarchive.st/series/x"),
+            Some("Light Novel".to_string())
+        );
+        assert_eq!(
+            App::category_for_new_series(
+                TypeFilter::All,
+                "https://readnovelfull.com/shadow-slave.html"
+            ),
+            Some("Light Novel".to_string())
+        );
+        assert_eq!(
+            App::category_for_new_series(
+                TypeFilter::All,
+                "https://www.mvlempyr.com/novel/shadow-slave"
+            ),
+            Some("Light Novel".to_string())
+        );
+        assert_eq!(
+            App::category_for_new_series(
+                TypeFilter::All,
+                "https://freewebnovel.com/novel/shadow-slave"
+            ),
             Some("Light Novel".to_string())
         );
         // Comicbook providers always shelve as Comicbook regardless of the active filter.
