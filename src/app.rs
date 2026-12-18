@@ -2293,16 +2293,28 @@ impl App {
         Ok(())
     }
 
-    /// Remembers the provider set checked in Labrador's provider screen, so the
-    /// next launch pre-checks the same providers. No-op when nothing changed.
+    /// Returns the active Labrador provider selection for this library:
+    /// prefers the selection persisted in the library's SQLite database,
+    /// falling back to `[labrador].providers` in `config.toml` if unset.
+    fn active_labrador_providers(&self) -> Vec<String> {
+        if let Ok(Some(saved)) = self.db.get_labrador_providers() {
+            if !saved.is_empty() {
+                return saved;
+            }
+        }
+        self.config.labrador.providers.clone()
+    }
+
+    /// Remembers the provider set checked in Labrador's provider screen in this
+    /// library's SQLite database so `config.toml` stays untouched (friendly to
+    /// dotfiles/source control). No-op when nothing changed.
     fn remember_providers(&mut self, providers: &[String]) {
-        if providers.is_empty() || providers == self.config.labrador.providers.as_slice() {
+        if providers.is_empty() || providers == self.active_labrador_providers().as_slice() {
             return;
         }
-        self.config.labrador.providers = providers.to_vec();
-        match self.config.save() {
-            Ok(path) => {
-                info!(path = %path.display(), providers = ?providers, "Saved Labrador provider selection")
+        match self.db.set_labrador_providers(providers) {
+            Ok(()) => {
+                info!(providers = ?providers, "Saved Labrador provider selection to library database")
             }
             Err(err) => {
                 warn!(error = %err, "Failed to save Labrador provider selection");
@@ -2335,7 +2347,7 @@ impl App {
         info!(series_id, %series_title, "No fetch_url for series; launching Labrador TUI selector");
         event_handler.suspend();
         tui.suspend()?;
-        let saved_providers = self.config.labrador.providers.clone();
+        let saved_providers = self.active_labrador_providers();
         let select_res = self
             .labrador_runner
             .spawn_interactive_select_series(Some(&series_title), &saved_providers);
@@ -2401,7 +2413,7 @@ impl App {
         info!("Launching Labrador TUI to search and add a new series");
         event_handler.suspend();
         tui.suspend()?;
-        let saved_providers = self.config.labrador.providers.clone();
+        let saved_providers = self.active_labrador_providers();
         let select_res = self
             .labrador_runner
             .spawn_interactive_select_series(None, &saved_providers);
@@ -3533,30 +3545,39 @@ mod tests {
     }
 
     #[test]
-    fn remember_providers_persists_selection_and_skips_unchanged() {
+    fn remember_providers_persists_in_library_db_without_touching_config_toml() {
         let mut app = test_app();
         let id = TEST_LIB_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cfg_path =
             std::env::temp_dir().join(format!("dewey_cfg_{}_{}.toml", std::process::id(), id));
-        let _ = std::fs::remove_file(&cfg_path);
+        std::fs::write(&cfg_path, "sentinel").unwrap();
         app.config.source_path = Some(cfg_path.clone());
+        app.config.labrador.providers = vec!["mangakatana".to_string()];
+
+        // Before anything is saved in the DB, config.toml acts as fallback.
+        assert_eq!(
+            app.active_labrador_providers(),
+            vec!["mangakatana".to_string()]
+        );
 
         let chosen = vec!["weebcentral".to_string(), "webtoons".to_string()];
         app.remember_providers(&chosen);
 
-        let written = std::fs::read_to_string(&cfg_path).expect("config written");
-        assert!(written.contains("[labrador]"), "got: {written}");
-        assert!(written.contains("weebcentral"));
-        assert_eq!(app.config.labrador.providers, chosen);
-
-        // An unchanged set must not rewrite the file.
-        std::fs::write(&cfg_path, "sentinel").unwrap();
-        app.remember_providers(&chosen);
-        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), "sentinel");
+        // Saved in the library DB, never rewriting config.toml.
+        assert_eq!(app.active_labrador_providers(), chosen);
+        assert_eq!(
+            app.db.get_labrador_providers().unwrap(),
+            Some(chosen.clone())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&cfg_path).unwrap(),
+            "sentinel",
+            "config.toml must not be modified when remembering providers"
+        );
 
         // An empty set (user cancelled / Labrador reported none) is ignored.
         app.remember_providers(&[]);
-        assert_eq!(app.config.labrador.providers, chosen);
+        assert_eq!(app.active_labrador_providers(), chosen);
 
         let _ = std::fs::remove_file(&cfg_path);
     }

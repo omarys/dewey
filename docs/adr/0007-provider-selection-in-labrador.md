@@ -23,9 +23,12 @@ So the split is:
 - **Labrador** owns the provider screen. `select` opens on it, `esc` steps back
   to it instead of quitting, `--providers a,b` pre-checks ids, and the result
   JSON gains the checked ids.
-- **Dewey** owns the memory. It passes `[labrador].providers` from `config.toml`
-  as `--providers`, and writes back whatever Labrador reports, so the next
-  launch pre-checks the same set.
+- **Dewey** owns the memory. It passes the active provider set as `--providers`,
+  and persists whatever Labrador reports in the library's SQLite database
+  (`app_state`, key `labrador.providers`), so `config.toml` is never rewritten
+  at runtime and stays clean in source control. If the database has no saved
+  selection yet, `[labrador].providers` in `config.toml` still serves as an
+  optional initial default.
 
 Dewey keeps no provider list of its own and never enumerates providers — it
 would only ever be a worse copy of `labrador providers --json`. Configuration

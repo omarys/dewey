@@ -795,6 +795,31 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_labrador_providers(&self) -> Result<Option<Vec<String>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare("SELECT value FROM app_state WHERE key = 'labrador.providers'")?;
+        let mut rows = stmt.query([])?;
+        if let Some(row) = rows.next()? {
+            let raw: String = row.get(0)?;
+            let parsed: Vec<String> = serde_json::from_str(&raw).unwrap_or_default();
+            Ok(Some(parsed))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn set_labrador_providers(&self, providers: &[String]) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let raw = serde_json::to_string(providers)?;
+        conn.execute(
+            "INSERT INTO app_state (key, value) VALUES ('labrador.providers', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![raw],
+        )?;
+        Ok(())
+    }
+
     pub fn update_series_reading_mode(&self, series_id: i64, reading_mode: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(

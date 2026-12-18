@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS progress (
     last_read_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS app_state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_chapters_series_id ON chapters(series_id);
 CREATE INDEX IF NOT EXISTS idx_chapters_file_path ON chapters(file_path);
 CREATE INDEX IF NOT EXISTS idx_progress_last_read ON progress(last_read_at);
